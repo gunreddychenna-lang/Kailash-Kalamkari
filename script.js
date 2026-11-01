@@ -14,11 +14,7 @@ const GLOBAL_DISCOUNT_PERCENTAGE = 10;
 // PUBLIC DATABASE ENDPOINTS
 // =========================================================================
 
-const SUPABASE_URL =
-    'https://ehovvhckvgwfkbgfvchi.supabase.co';
-
-const SUPABASE_KEY =
-    'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVob3Z2aGNrdmd3ZmtiZ2Z2Y2hpIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTEzNDc4MzAsImV4cCI6MjEwNjkyMzgzMH0.Mx5PyiObZ7aTsL37QKADwUrJnIldWItXaeO2Kma9zKg';
+const STATIC_CATALOG_URL = '/catalog-backup.json';
 
 const APPS_SCRIPT_API_URL =
     'https://script.google.com/macros/s/AKfycbzAXbuROmepx2ZwMM3vyj3wOivE5EOVlbsn59KAosQZPn3qoB0mFIgVWu-TeuJht3j1ng/exec';
@@ -283,7 +279,7 @@ function getProductImageSources(product) {
     };
 
     // Prefer backed-up images, then retain every existing Google Drive fallback.
-    add(product.archivedImageUrl || product.archived_image_url);
+    // Direct Drive/Cloudflare images are preferred in temporary mode.
 
     const fileId =
         extractDriveFileId(product.imageId) ||
@@ -515,6 +511,8 @@ function updateGoogleImageSchemaAndMeta(product) {
             }
         };
 
+        // Snapshot availability is not verified at checkout.
+        delete schemaData.offers;
         schemaScript.textContent = JSON.stringify(
             schemaData
         );
@@ -1305,36 +1303,65 @@ function requireCatalog(rows) {
 }
 
 async function fetchFreshCatalogData() {
-    // Inventory safety: only the live Supabase status is authoritative.
-    // Static JSON, published CSV, Apps Script and browser cache may contain
-    // previously available products, so must not republish sold-out items.
-    const rows = [];
-    const batchSize = 1000;
-    const deadline = Date.now() + 12000;
-
-    for (let from = 0; ; from += batchSize) {
-        const remainingMs = deadline - Date.now();
-        if (remainingMs <= 0) {
-            throw new Error('Catalogue pagination timed out');
-        }
-
-        const url = `${SUPABASE_URL}/rest/v1/products` +
-            `?select=*&is_available=eq.true&qty=gt.0` +
-            `&order=code.asc&offset=${from}&limit=${batchSize}`;
-
-        const chunk = await fetchCatalogPayload(url, {
-            headers: {
-                apikey: SUPABASE_KEY,
-                Authorization: `Bearer ${SUPABASE_KEY}`
+    // Prefer Google Sheets ONLY if it contains active codes, image, price AND
+    // explicit stock/availability data. An incomplete CSV must not invent stock.
+    const sources = [PRIMARY_CSV_URL];
+    for (const url of sources) {
+        try {
+            const rows = await fetchCatalogPayload(
+                url, { cache: 'no-store' }, 'csv', 3200
+            );
+            if (!Array.isArray(rows) || rows.length < 100) continue;
+            const names = Object.keys(rows[0] || {}).map(x => x.trim().toLowerCase());
+            const includesAny = options => options.some(x => names.includes(x));
+            const hasSKU = includesAny(['code', 'style code', 'stylecode']);
+            const hasPrice = includesAny(['mrp', 'price', 'selling price', 'rate']);
+            const hasImage = includesAny([
+                'image_id', 'image id', 'image_link', 'image link',
+                'drive link', 'thumbnail_link', 'thumbnail link', 'file id'
+            ]);
+            const hasStock = includesAny([
+                'qty', 'quantity', 'stock', 'is_available', 'availability'
+            ]);
+            if (!(hasSKU && hasPrice && hasImage && hasStock)) continue;
+            const products = processRawCatalogData(rows);
+            if (products.length < 100) continue;
+            const seen = new Set();
+            for (const item of products) {
+                if (!item.code || seen.has(item.code) ||
+                    !(item.mrp > 0) || !(item.qty > 0)) {
+                    throw new Error('Invalid Sheets catalogue rows');
+                }
+                seen.add(item.code);
             }
-        }, 'json', Math.min(5000, remainingMs));
-
-        if (!Array.isArray(chunk)) {
-            throw new Error('Invalid catalogue response');
+            console.info('Catalogue source: Google Sheets CSV');
+            return rows;
+        } catch (error) {
+            console.warn('Google Sheets catalogue unavailable; checking fallback');
         }
-        rows.push(...chunk);
-        if (chunk.length < batchSize) return requireCatalog(rows);
     }
+
+    // Local snapshot is only a temporary enquiry catalogue. Not current stock.
+    const rows = await fetchCatalogPayload(
+        STATIC_CATALOG_URL, { cache: 'no-store' }, 'json', 12000
+    );
+    if (!Array.isArray(rows) || rows.length < 100) {
+        throw new Error('Local catalogue backup is empty');
+    }
+    const seen = new Set();
+    const active = [];
+    for (const row of rows) {
+        if (!row || row.is_available !== true || !(Number(row.qty) > 0)) continue;
+        const code = String(row.code || '').trim();
+        if (!code || seen.has(code) || !(Number(row.mrp || row.price) > 0)) {
+            throw new Error('Invalid SKU / price in local backup');
+        }
+        seen.add(code);
+        active.push(row);
+    }
+    if (active.length < 100) throw new Error('Incomplete backup stock snapshot');
+    console.warn('Catalogue source: local snapshot; verify current stock with staff');
+    return requireCatalog(active);
 }
 
 async function loadAndApplyCatalog(

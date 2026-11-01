@@ -2,7 +2,7 @@
 {
   "functions": {
     "api/product-page.js": {
-      "includeFiles": "*.{html,js}"
+      "includeFiles": "*.{html,js,json}"
     }
   },
   "headers": [

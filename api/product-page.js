@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -193,13 +193,7 @@ function fileId(value) {
 }
 
 function getImage(product) {
-    const archived = String(
-        product.archived_image_url || ''
-    ).trim();
-
-    if (/^https:\/\//i.test(archived)) {
-        return archived;
-    }
+    // Use original Drive/Cloudflare URLs, not Supabase archived images.
 
     const values = [
         product.image_id,
@@ -282,72 +276,28 @@ function isProductAvailable(product) {
 }
 
 // ============================================================
-// SUPABASE PRODUCT LOOKUP
+// LOCAL CATALOGUE SNAPSHOT LOOKUP (NO SUPABASE REQUEST)
 // ============================================================
-
+let catalogueByCode = null;
 async function findProduct(code) {
-    const base = String(
-        process.env.SUPABASE_URL || ''
-    ).trim();
-
-    const key = String(
-        process.env.SUPABASE_ANON_KEY || ''
-    ).trim();
-
-    if (!base || !key) {
-        throw new Error(
-            'Supabase configuration missing'
-        );
-    }
-
-    const endpoint = new URL(
-        '/rest/v1/products',
-        base
-    );
-
-    endpoint.searchParams.set(
-        'select',
-        '*'
-    );
-
-    endpoint.searchParams.set(
-        'code',
-        'eq.' + code
-    );
-
-    endpoint.searchParams.set(
-        'limit',
-        '1'
-    );
-
-    const response = await fetch(
-        endpoint,
-        {
-            headers: {
-                apikey: key,
-                Authorization: 'Bearer ' + key,
-                Accept: 'application/json'
-            },
-            signal: AbortSignal.timeout(8000)
+    if (!catalogueByCode) {
+        const rows = JSON.parse(fs.readFileSync(
+            path.join(process.cwd(), 'catalog-backup.json'), 'utf8'
+        ));
+        if (!Array.isArray(rows) || rows.length < 100) {
+            throw new Error('Local catalogue snapshot is unavailable');
         }
-    );
-
-    if (!response.ok) {
-        throw new Error(
-            'Supabase HTTP ' +
-            response.status
-        );
+        const map = new Map();
+        for (const p of rows) {
+            if (!p || p.is_available !== true || !(Number(p.qty) > 0)) continue;
+            const sku = String(p.code || '').trim();
+            if (!sku || map.has(sku)) throw new Error('Duplicate/missing SKU');
+            map.set(sku, p);
+        }
+        if (map.size < 100) throw new Error('Incomplete snapshot');
+        catalogueByCode = map;
     }
-
-    const rows = await response.json();
-
-    if (!Array.isArray(rows)) {
-        throw new Error(
-            'Invalid product response'
-        );
-    }
-
-    return rows[0] || null;
+    return catalogueByCode.get(code) || null;
 }
 
 // ============================================================
@@ -529,6 +479,9 @@ function buildProductHtml(
                 'https://schema.org/NewCondition'
         }
     };
+
+    // Stock from a snapshot is not live: omit unverified Offer metadata.
+    delete schema.offers;
 
     // ========================================================
     // TITLE

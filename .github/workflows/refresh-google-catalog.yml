@@ -4,9 +4,7 @@ name: Refresh Google Catalog
 on:
   workflow_dispatch:
 
-  schedule:
-    # Daily at 08:30 AM IST (03:00 UTC)
-    - cron: "0 3 * * *"
+# Scheduled refresh paused during temporary static-stock mode.
 
 permissions:
   contents: write
