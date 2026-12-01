@@ -292,7 +292,7 @@ function getAppsScriptUrl() {
     } catch (_) {
         // Ignore and use default below.
     }
-    return 'https://script.google.com/macros/s/AKfycbzAXbuROmepx2ZwMM3vyj3wOivE5EOVlbsn59KAosQZPn3qoB0mFIgVWu-TeuJht3j1ng/exec';
+    return 'https://script.google.com/macros/s/AKfycbxHFF1o5vIjC6fV7hVgoupP5UmYpmV0JOOgzWDwuDLpogTQaSbeS9ThffU0sSl5gS3AmQ/exec';
 }
 
 function buildProductMap(rows) {

@@ -17,7 +17,7 @@ const GLOBAL_DISCOUNT_PERCENTAGE = 10;
 const STATIC_CATALOG_URL = '/catalog-backup.json';
 
 const APPS_SCRIPT_API_URL =
-    'https://script.google.com/macros/s/AKfycbzAXbuROmepx2ZwMM3vyj3wOivE5EOVlbsn59KAosQZPn3qoB0mFIgVWu-TeuJht3j1ng/exec';
+    'https://script.google.com/macros/s/AKfycbxHFF1o5vIjC6fV7hVgoupP5UmYpmV0JOOgzWDwuDLpogTQaSbeS9ThffU0sSl5gS3AmQ/exec';
 
 const PRIMARY_CSV_URL =
     'https://docs.google.com/spreadsheets/d/e/2PACX-1vQVgsqxAaO2_LUzSAxUz_2P_WhdreXSnASw7x30UJFRiCHX4i6WR0yIkhtDuF0wrNTDydZfLPZHRfhx/pub?gid=100332201&single=true&output=csv';
