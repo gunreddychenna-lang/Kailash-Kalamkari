@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -193,13 +193,7 @@ function fileId(value) {
 }
 
 function getImage(product) {
-    const archived = String(
-        product.archived_image_url || ''
-    ).trim();
-
-    if (/^https:\/\//i.test(archived)) {
-        return archived;
-    }
+    // Use original Drive/Cloudflare URLs, not Supabase archived images.
 
     const values = [
         product.image_id,
@@ -282,72 +276,69 @@ function isProductAvailable(product) {
 }
 
 // ============================================================
-// SUPABASE PRODUCT LOOKUP
+// LIVE APPS SCRIPT CATALOGUE LOOKUP (ZERO SUPABASE, 60s CACHE)
 // ============================================================
+const CATALOG_CACHE_TTL_MS = 60 * 1000;
+let catalogueByCode = null;
+let catalogueCachedAt = 0;
+
+function getAppsScriptUrl() {
+    try {
+        const script = readWebsiteScript();
+        const match = script.match(
+            /\bconst\s+APPS_SCRIPT_API_URL\s*=\s*['"]([^'"]+)['"]/
+        );
+        if (match && match[1]) return match[1].trim();
+    } catch (_) {
+        // Ignore and use default below.
+    }
+    return 'https://script.google.com/macros/s/AKfycbzAXbuROmepx2ZwMM3vyj3wOivE5EOVlbsn59KAosQZPn3qoB0mFIgVWu-TeuJht3j1ng/exec';
+}
+
+function buildProductMap(rows) {
+    const map = new Map();
+    for (const p of rows) {
+        if (!p || !isProductAvailable(p)) continue;
+        const sku = String(p.code || '').trim();
+        if (!sku || map.has(sku)) continue;
+        map.set(sku, p);
+    }
+    return map;
+}
 
 async function findProduct(code) {
-    const base = String(
-        process.env.SUPABASE_URL || ''
-    ).trim();
-
-    const key = String(
-        process.env.SUPABASE_ANON_KEY || ''
-    ).trim();
-
-    if (!base || !key) {
-        throw new Error(
-            'Supabase configuration missing'
-        );
-    }
-
-    const endpoint = new URL(
-        '/rest/v1/products',
-        base
-    );
-
-    endpoint.searchParams.set(
-        'select',
-        '*'
-    );
-
-    endpoint.searchParams.set(
-        'code',
-        'eq.' + code
-    );
-
-    endpoint.searchParams.set(
-        'limit',
-        '1'
-    );
-
-    const response = await fetch(
-        endpoint,
-        {
-            headers: {
-                apikey: key,
-                Authorization: 'Bearer ' + key,
-                Accept: 'application/json'
-            },
-            signal: AbortSignal.timeout(8000)
+    const now = Date.now();
+    if (!catalogueByCode || (now - catalogueCachedAt) > CATALOG_CACHE_TTL_MS) {
+        let loaded = false;
+        try {
+            const apiUrl = getAppsScriptUrl();
+            const sep = apiUrl.includes('?') ? '&' : '?';
+            const resp = await fetch(`${apiUrl}${sep}t=${now}`, {
+                cache: 'no-store'
+            });
+            if (resp.ok) {
+                const rows = await resp.json();
+                if (Array.isArray(rows) && rows.length > 0) {
+                    catalogueByCode = buildProductMap(rows);
+                    catalogueCachedAt = now;
+                    loaded = true;
+                }
+            }
+        } catch (_) {
+            // Fall back to local snapshot if Apps Script is temporarily unreachable.
         }
-    );
 
-    if (!response.ok) {
-        throw new Error(
-            'Supabase HTTP ' +
-            response.status
-        );
+        if (!loaded) {
+            const rows = JSON.parse(fs.readFileSync(
+                path.join(process.cwd(), 'catalog-backup.json'), 'utf8'
+            ));
+            if (Array.isArray(rows) && rows.length > 0) {
+                catalogueByCode = buildProductMap(rows);
+                catalogueCachedAt = now;
+            }
+        }
     }
-
-    const rows = await response.json();
-
-    if (!Array.isArray(rows)) {
-        throw new Error(
-            'Invalid product response'
-        );
-    }
-
-    return rows[0] || null;
+    return catalogueByCode ? (catalogueByCode.get(code) || null) : null;
 }
 
 // ============================================================
@@ -529,6 +520,9 @@ function buildProductHtml(
                 'https://schema.org/NewCondition'
         }
     };
+
+    // Stock from a snapshot is not live: omit unverified Offer metadata.
+    delete schema.offers;
 
     // ========================================================
     // TITLE
