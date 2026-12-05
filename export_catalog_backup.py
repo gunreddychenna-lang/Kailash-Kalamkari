@@ -1,249 +1,77 @@
+"""Kailash Kalamkari — live Apps Script catalogue export without Supabase.
 
+Fetches active products directly from the Google Apps Script Web App feed
+(backed live by Google Drive Stores C & D), stripping any legacy Supabase URLs.
 """
-Kailash Kalamkari - Safe Supabase Catalogue Exporter
-
-Source: Supabase public products API only.
-
-- No old Apps Script or CSV fallback
-- Complete pagination required
-- Reject duplicates and incomplete responses
-- Preserve existing backup on failure
-- Preserve raw MRP (website applies discount)
-"""
-
 import json
-import re
-import urllib.request
+import os
 from pathlib import Path
-
+from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parent
-
 BACKUP_FILE = ROOT / "catalog-backup.json"
+DEFAULT_CATALOG_API_URL = (
+    "https://script.google.com/macros/s/"
+    "AKfycbxHFF1o5vIjC6fV7hVgoupP5UmYpmV0JOOgzWDwuDLpogTQaSbeS9ThffU0sSl5gS3AmQ/exec"
+)
+MIN_ACTIVE_PRODUCTS = 100
 
-PAGE_SIZE = 1000
-MAX_PAGES = 100
-
-# Current baseline: 1,185 active products.
-# Temporary safeguard, not a permanent stock target.
-MIN_ACTIVE_PRODUCTS = 1000
-
-
-def setting(name):
-    source = (
-        ROOT / "script.js"
-    ).read_text(encoding="utf-8-sig")
-
-    pattern = (
-        r"\bconst\s+"
-        + re.escape(name)
-        + r"\s*=\s*'([^']*)'"
-    )
-
-    match = re.search(pattern, source)
-
-    if not match:
-        raise ValueError(
-            f"Missing public setting: {name}"
-        )
-
-    return match.group(1)
+LEGACY_SUPABASE_KEYS = (
+    "archived_image_path",
+    "archived_image_url",
+    "image_archived_at",
+)
 
 
-def request_json(url, headers):
-    req = urllib.request.Request(
-        url,
-        headers=headers,
-    )
-
-    with urllib.request.urlopen(
-        req,
-        timeout=15,
-    ) as response:
-        data = response.read().decode(
-            "utf-8-sig"
-        )
-
-    result = json.loads(data)
-
-    if not isinstance(result, list):
-        raise ValueError(
-            "Supabase returned invalid JSON data"
-        )
-
-    return result
-
-
-def is_active(row):
-    if row.get("is_available") is not True:
-        return False
-
-    try:
-        return float(row.get("qty")) > 0
-    except (ValueError, TypeError):
-        return False
-
-
-def validate_catalogue(rows):
-    if not isinstance(rows, list) or not rows:
-        raise ValueError(
-            "Empty or invalid catalogue"
-        )
-
-    seen_codes = set()
-
-    for row in rows:
-        if not isinstance(row, dict):
-            raise ValueError(
-                "Invalid product record"
-            )
-
-        code = str(
-            row.get("code") or ""
-        ).strip()
-
-        if not code:
-            raise ValueError(
-                "Product code missing"
-            )
-
-        if code in seen_codes:
-            raise ValueError(
-                f"Duplicate product code: {code}"
-            )
-
-        seen_codes.add(code)
-
-    active = sum(
-        1 for row in rows if is_active(row)
-    )
-
-    if active < MIN_ACTIVE_PRODUCTS:
-        raise ValueError(
-            f"Only {active} active products found. "
-            "Possible incomplete inventory. "
-            "Existing files preserved."
-        )
-
-    return rows
+def _strip_supabase_fields(row):
+    cleaned = {k: v for k, v in row.items() if k not in LEGACY_SUPABASE_KEYS}
+    return cleaned
 
 
 def fetch_catalog():
-    base = setting(
-        "SUPABASE_URL"
-    ).rstrip("/")
+    api_url = os.environ.get("APPS_SCRIPT_CATALOG_URL", DEFAULT_CATALOG_API_URL).strip()
+    req = Request(api_url, headers={"User-Agent": "KailashKalamkariFeed/2.0"})
+    with urlopen(req, timeout=60) as resp:
+        rows = json.loads(resp.read().decode("utf-8-sig"))
 
-    key = setting(
-        "SUPABASE_KEY"
-    )
+    if not isinstance(rows, list) or len(rows) < MIN_ACTIVE_PRODUCTS:
+        raise RuntimeError("Live Apps Script catalogue missing or incomplete")
 
-    headers = {
-        "apikey": key,
-        "Authorization": "Bearer " + key,
-        "Accept": "application/json",
-    }
+    seen = set()
+    cleaned_rows = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise RuntimeError("Invalid row in live catalogue")
+        code = str(row.get("code") or "").strip()
+        if not code or code in seen:
+            raise RuntimeError(f"Duplicate or missing catalogue SKU: {code!r}")
+        seen.add(code)
+        cleaned_rows.append(_strip_supabase_fields(row))
 
-    rows = []
-
-    for page in range(MAX_PAGES):
-        offset = page * PAGE_SIZE
-
-        url = (
-            f"{base}/rest/v1/products"
-            f"?select=*"
-            f"&order=code.asc"
-            f"&offset={offset}"
-            f"&limit={PAGE_SIZE}"
-        )
-
-        # If any request fails, an exception stops
-        # the entire export. No fallback to stale CSV.
-        chunk = request_json(
-            url,
-            headers,
-        )
-
-        for item in chunk:
-            if not isinstance(item, dict):
-                raise ValueError(
-                    "Invalid Supabase product row"
-                )
-
-        rows.extend(chunk)
-
-        if len(chunk) < PAGE_SIZE:
-            return validate_catalogue(rows)
-
-    raise RuntimeError(
-        "Pagination safety limit exceeded. "
-        "Existing output preserved."
-    )
+    return cleaned_rows
 
 
 def save_backup(rows):
-    validate_catalogue(rows)
-
-    target = BACKUP_FILE
-
-    temporary = target.with_suffix(
-        ".json.tmp"
+    if not isinstance(rows, list) or len(rows) < MIN_ACTIVE_PRODUCTS:
+        raise RuntimeError("Refusing to write incomplete catalogue backup")
+    cleaned = [_strip_supabase_fields(r) for r in rows if isinstance(r, dict)]
+    BACKUP_FILE.write_text(
+        json.dumps(cleaned, ensure_ascii=False, separators=(",", ":")),
+        encoding="utf-8",
     )
+    return BACKUP_FILE
 
+
+def is_active(row):
     try:
-        temporary.write_text(
-            json.dumps(
-                rows,
-                ensure_ascii=False,
-                separators=(",", ":"),
-            ),
-            encoding="utf-8",
-        )
-
-        # Verify JSON was written successfully.
-        with temporary.open(
-            "r",
-            encoding="utf-8",
-        ) as handle:
-            saved = json.load(handle)
-
-        if len(saved) != len(rows):
-            raise RuntimeError(
-                "Backup verification failed"
-            )
-
-        temporary.replace(target)
-
-    finally:
-        if temporary.exists():
-            temporary.unlink()
-
-    return target
+        return row.get("is_available") is True and float(row.get("qty") or 0) > 0
+    except (ValueError, TypeError, AttributeError):
+        return False
 
 
 if __name__ == "__main__":
-    rows = fetch_catalog()
-
-    active_rows = [
-        row
-        for row in rows
-        if is_active(row)
-    ]
-
-    backup = save_backup(active_rows)
-
-    print(
-        f"Total database products: {len(rows)}"
-    )
-
-    print(
-        f"Active products: {len(active_rows)}"
-    )
-
-    print(
-        f"Inactive excluded: "
-        f"{len(rows) - len(active_rows)}"
-    )
-
-    print(
-        f"Backup saved: {backup.name}"
-    )
+    products = fetch_catalog()
+    saved_path = save_backup(products)
+    print("Live catalogue records:", len(products))
+    print("Active products:", sum(is_active(p) for p in products))
+    print("Saved Supabase-free snapshot to:", saved_path)
