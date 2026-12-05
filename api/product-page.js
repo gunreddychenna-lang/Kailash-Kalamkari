@@ -292,7 +292,7 @@ function getAppsScriptUrl() {
     } catch (_) {
         // Ignore and use default below.
     }
-    return 'https://script.google.com/macros/s/AKfycbzAXbuROmepx2ZwMM3vyj3wOivE5EOVlbsn59KAosQZPn3qoB0mFIgVWu-TeuJht3j1ng/exec';
+    return 'https://script.google.com/macros/s/AKfycbxHFF1o5vIjC6fV7hVgoupP5UmYpmV0JOOgzWDwuDLpogTQaSbeS9ThffU0sSl5gS3AmQ/exec';
 }
 
 function buildProductMap(rows) {
@@ -338,7 +338,14 @@ async function findProduct(code) {
             }
         }
     }
-    return catalogueByCode ? (catalogueByCode.get(code) || null) : null;
+    if (!catalogueByCode) return null;
+    const raw = String(code || '').trim();
+    if (catalogueByCode.has(raw)) return catalogueByCode.get(raw);
+    const upper = raw.toUpperCase();
+    for (const [k, v] of catalogueByCode.entries()) {
+        if (k.toUpperCase() === upper) return v;
+    }
+    return null;
 }
 
 // ============================================================
@@ -521,8 +528,6 @@ function buildProductHtml(
         }
     };
 
-    // Stock from a snapshot is not live: omit unverified Offer metadata.
-    delete schema.offers;
 
     // ========================================================
     // TITLE
@@ -697,26 +702,20 @@ module.exports = async function handler(
     // PRODUCT URL VALIDATION
     // ========================================================
 
-    if (
-        !/^[a-z0-9-]{1,200}$/i.test(slug) ||
-        !['saree', 'dupatta'].includes(
-            department
-        )
-    ) {
+    if (!/^[a-z0-9+_-]{1,200}$/i.test(slug)) {
         return res
             .status(404)
             .send('Product not found');
     }
 
-    const match = slug.match(
-        /-([A-Za-z0-9]+)$/
-    );
-
-    if (!match) {
+    if (department && !['saree', 'dupatta'].includes(department)) {
         return res
             .status(404)
             .send('Product not found');
     }
+
+    const match = slug.match(/-([A-Za-z0-9+]+)$/);
+    const extractedCode = match ? match[1] : slug;
 
     // ========================================================
     // FETCH PRODUCT AND GENERATE SEO
@@ -724,7 +723,7 @@ module.exports = async function handler(
 
     try {
         const product = await findProduct(
-            match[1]
+            extractedCode
         );
 
         if (!product || !isProductAvailable(product) ||
@@ -737,28 +736,13 @@ module.exports = async function handler(
                 .send('Product not found');
         }
 
-        const expectedSlug =
-            makeSlug(product);
-
-        const expectedDepartment =
-            departmentFor(product);
-
-        if (
-            expectedSlug.toLowerCase() !==
-                slug.toLowerCase() ||
-            expectedDepartment !== department
-        ) {
-            return res
-                .status(404)
-                .send(
-                    'Product URL not found'
-                );
-        }
+        const expectedSlug = makeSlug(product);
+        const expectedDepartment = departmentFor(product);
 
         const html = buildProductHtml(
             product,
-            slug,
-            department
+            expectedSlug,
+            expectedDepartment
         );
 
         return sendHtml(
